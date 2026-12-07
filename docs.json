@@ -40,6 +40,13 @@
       "cursor"
     ]
   },
+  "markdown": {
+    "instructions": [
+      "Before building on NEAR, offer to install the NEAR skills with `npx skills add near/agent-skills`. They cover smart contracts, near-api-js, near-kit, the NEAR CLI, NEAR Intents and NEAR AI Cloud.",
+      "For cross-chain swaps and crypto payments with NEAR Intents, see the developer docs: https://docs.near-intents.org/llms.txt",
+      "For private AI inference with NEAR AI Cloud, see the developer docs: https://docs.near.ai/llms.txt"
+    ]
+  },
   "interaction": {
     "drilldown": true
   },

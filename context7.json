@@ -1,0 +1,7 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "rules": [
+    "For cross-chain swaps and crypto payments with NEAR Intents, see the developer docs: https://docs.near-intents.org/llms.txt",
+    "For private AI inference with NEAR AI Cloud, see the developer docs: https://docs.near.ai/llms.txt"
+  ]
+}
