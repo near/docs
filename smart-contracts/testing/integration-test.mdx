@@ -13,13 +13,34 @@ Moreover, when using the local `sandbox` you gain complete control of the networ
 2. Simulate errors on callbacks.
 3. Control the time flow and fast-forward into the future.
 
-Use Rust [`near-sandbox`](https://github.com/near/near-sandbox-rs) to start and control a local NEAR node, and `near-api` to create accounts, deploy contracts, send transactions, and read their outcomes. The examples below use these libraries directly.
+Use [`near-sandbox`](https://github.com/near/near-sandbox-rs) to run a local NEAR node and [`near-kit`](https://github.com/r-near/near-kit-rs) to sign transactions, call view methods, and query the node over RPC.
 
 <Note>
 **Sandbox Testing**
 
-Run automated sandbox tests locally with `near-sandbox`. Each test can create its own accounts, deploy contracts built from source, and inspect transaction and receipt outcomes. Use `near-api` to interact with the node through its local RPC endpoint.
+Run automated sandbox tests locally with `near-sandbox`. Each test can create its own accounts, deploy contracts built from source, and inspect transaction and receipt outcomes. Use `near-kit` to interact with the node through its local RPC endpoint.
 </Note>
+
+## Rust Setup
+
+Use Rust 1.95 or newer. If the tests and contract share a crate or Cargo workspace, use `near-sdk` 5.32 or newer for the contract so both can resolve a compatible version of `near-sdk-core`.
+
+Add these to the test crate's `Cargo.toml`:
+
+```toml
+[dev-dependencies]
+near-kit = "0.35"
+near-sandbox = "0.5"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+anyhow = "1"
+serde_json = "1"
+# To build a contract from a test
+cargo-near-build = "0.11"
+# To patch sandbox storage
+base64 = "0.22"
+```
+
+Put your test in a Rust file under `tests/`, use `#[tokio::test]` on an async function returning `anyhow::Result<()>`, and run `cargo test`. On first use, `near-sandbox` downloads the local node binary.
 
 <Accordion title="Alternative: in-process testing with near-mock">
 
@@ -63,135 +84,55 @@ For workflows that need the full node stack — wallets, indexers, network behav
 
 ### Account
 
+The `sandbox` account is funded at genesis. Use its signer to create and fund subaccounts. Keep `node` in scope until the test finishes because dropping it stops the node.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 16
-end: 31
-fname: basics.rs
-language: rust
-*/}
+```rust
+use near_kit::protocol::Action;
+use near_kit::signer::{InMemorySigner, SecretKey};
+use near_kit::{Near, NearToken};
+use near_sandbox::Sandbox;
+use near_sandbox::config::{DEFAULT_GENESIS_ACCOUNT, DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY};
 
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-
-let alice_account_id: AccountId = "alice.test.sandbox".parse().unwrap();
-sandbox
-    .create_account(alice_account_id.clone())
-    .initial_balance(NearToken::from_near(1))
-    .send()
-    .await?;
-let alice_account = Account(alice_account_id.clone());
-
-println!("alice_account: {:#?}", alice_account);
-// alice_account: Account(
-//     AccountId(
-//       "alice.test.sandbox",
-//   ),
-// )
+let node = Sandbox::start_sandbox().await?;
+let near = Near::custom(&node.rpc_addr, "localnet").build();
+let sandbox = near.with_signer(InMemorySigner::new(
+    DEFAULT_GENESIS_ACCOUNT,
+    DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY.parse()?,
+));
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L16-L31)
-
-</div>
-
-{/* /github-code */}
-
-
-<hr class="subsection" />
 
 ### Using Secret Key
 
+Generate a key for the new account. The parent signs the creation transaction, and the new account's key signs its later transactions.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 40
-end: 57
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let account_id: AccountId = "test.sandbox".parse().unwrap();
-let secret_key = SecretKey::from_random(KeyType::ED25519);
+```rust
+let alice_id = sandbox.account_id().sub_account("alice")?;
+let alice_key = SecretKey::generate_ed25519();
 
 sandbox
-    .create_account(account_id.clone())
-    .public_key(secret_key.public_key().to_string())
-    .initial_balance(NearToken::from_near(1))
-    .send()
-    .await?;
-let account = Account(account_id.clone());
+    .transaction(&alice_id)
+    .add_action(Action::create_account())
+    .add_action(Action::transfer(NearToken::from_near(10)))
+    .add_action(Action::add_full_access_key(alice_key.public_key()))
+    .await?
+    .result()?;
 
-println!("account: {:#?}", account);
-// account: Account(
-//     AccountId(
-//         "test.sandbox",
-//     ),
-// )
+let alice = near.with_signer(InMemorySigner::new(alice_id, alice_key));
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L40-L57)
-
-</div>
-
-{/* /github-code */}
-
 
 ### Using Credentials From File
 
+If you have a credentials JSON file for a sandbox account, enable near-kit's `file-signer` feature and load its key. The matching public key must already be installed on the account.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 66
-end: 89
-fname: basics.rs
-language: rust
-*/}
+```rust
+use near_kit::{account, signer};
 
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let signer = near_crypto::InMemorySigner::from_file(Path::new("./tests/credentials.json"))
-    .map_err(|err| anyhow::Error::new(err))
-    .unwrap();
-let account_id = signer.get_account_id();
-let secret_key = match signer {
-    near_crypto::Signer::Empty(_) => panic!("Empty signer"),
-    near_crypto::Signer::InMemory(signer) => signer.secret_key,
-};
-
-sandbox
-    .create_account(account_id.clone())
-    .public_key(secret_key.public_key().to_string())
-    .initial_balance(NearToken::from_near(1))
-    .send()
-    .await?;
-let account = Account(account_id.clone());
-
-println!("account: {:#?}", account);
-// account: Account(
-//     AccountId(
-//         "test-ac-1719933221123-3.testnet",
-//     ),
-// )
+let signer = signer::from_credentials_file(
+    "./tests/credentials.json",
+    account!("alice.sandbox"),
+)?;
+let alice = near.with_signer(signer);
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L66-L89)
-
-</div>
-
-{/* /github-code */}
-
 
 ---
 
@@ -199,79 +140,32 @@ println!("account: {:#?}", account);
 
 ### Compile Contract Code
 
-
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 98
-end: 102
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let compiling_wasm_result = cargo_near_build::build_with_cli(Default::default());
-assert!(compiling_wasm_result.is_ok());
-
-let _contract_wasm = std::fs::read(compiling_wasm_result.unwrap())
-    .expect("Could not process WASM file after compiling");
-```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L98-L102)
-
-</div>
-
-{/* /github-code */}
-
-<Tip>
-You don't need to assert compiling process everytime. You can use `?` operator to get the result as `Vec<u8>` without dealing with `Result<Vec<u8>>, Error>` type. That way you can directly use this vector to deploy the wasm file into account. Your test will still fail if compiling process fails.
+Install the [`cargo-near` CLI](https://github.com/near/cargo-near#installation) before running this example. `cargo-near-build` invokes the installed `cargo near build` command. The build blocks, so run it off the Tokio runtime. This example builds the contract in the crate containing the test. Set `manifest_path` to the contract's `Cargo.toml` if it lives in a separate crate.
 
 ```rust
-let contract_wasm_path = cargo_near_build::build_with_cli(Default::default())?;
+async fn build_contract() -> anyhow::Result<Vec<u8>> {
+    tokio::task::spawn_blocking(|| -> anyhow::Result<Vec<u8>> {
+        let artifact = cargo_near_build::build_with_cli(cargo_near_build::BuildOpts {
+            manifest_path: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into()),
+            ..Default::default()
+        })
+        .map_err(|error| anyhow::anyhow!("cargo near build: {error:?}"))?;
+
+        Ok(std::fs::read(&artifact)?)
+    })
+    .await?
+}
+
+let contract_wasm = build_contract().await?;
 ```
-</Tip>
 
 ### Loading From File
 
-
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 109
-end: 116
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let artifact_path = "target/near/hello_rs.wasm";
-
-let reading_file_result = std::fs::read(artifact_path);
-
-assert!(reading_file_result.is_ok());
-
-let _contract_wasm = reading_file_result
-    .expect(format!("Could not read WASM file from {}", artifact_path).as_str());
-```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L109-L116)
-
-</div>
-
-{/* /github-code */}
-
-<Tip>
-The same as in the case of compilation wasm from code, you don't need to assert reading file process everytime. You can use `expect` method to get the reading file result as `Vec<u8>` and provide error message as a parameter. Your test will still fail if compiling process fails.
+Use an existing Wasm artifact if you built the contract separately.
 
 ```rust
-let contract_wasm = std::fs::read(artifact_path)
-    .expect(format!("Could not read WASM file from {}", artifact_path).as_str());
+let contract_wasm = std::fs::read("target/near/status_message.wasm")?;
 ```
-</Tip>
 
 ---
 
@@ -279,182 +173,48 @@ let contract_wasm = std::fs::read(artifact_path)
 
 ### Deploy To Account
 
+The next snippets use the [Status Message contract](https://github.com/near/near-sdk-rs/tree/master/examples/status-message). Create a subaccount, fund it to cover storage, and deploy the Wasm in the same transaction. Calling `result()?` checks for execution failures after the transaction returns.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 123
-end: 159
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-let contract_wasm_path = cargo_near_build::build_with_cli(Default::default())?;
-let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-let contract_account_id: AccountId = "contract.sandbox".parse().unwrap();
+```rust
+let contract_id = sandbox.account_id().sub_account("status-message")?;
 sandbox
-    .create_account(contract_account_id.clone())
-    .initial_balance(NearToken::from_near(10))
-    .send()
-    .await?;
-let contract = Account(contract_account_id).as_contract();
-
-// Initialize signer for the contract deployment
-let signer = near_api::Signer::from_secret_key(
-    near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-        .parse()
-        .unwrap(),
-)?;
-
-// Deploy the contract
-near_api::Contract::deploy(contract.account_id().clone())
-    .use_code(contract_wasm)
-    .without_init_call()
-    .with_signer(signer.clone())
-    .send_to(&sandbox_network)
+    .transaction(&contract_id)
+    .add_action(Action::create_account())
+    .add_action(Action::transfer(NearToken::from_near(10)))
+    .add_action(Action::deploy_contract(contract_wasm))
     .await?
-    .assert_success();
-
-println!("contract: {:#?}", contract);
-// contract: Contract(
-//     AccountId(
-//         "contract.sandbox",
-//     ),
-// )
+    .result()?;
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L123-L159)
-
-</div>
-
-{/* /github-code */}
-
 
 ---
 
 ## Logs
 
-Show contract's logs.
+You can use `println!` or `dbg!` to display contract logs. The [transaction call](#call) below returns `outcome`, which includes the logs from its receipts.
 
+In Rust, test output is captured by default. Pass `--nocapture` to `cargo test` to see it.
 
-You can use `println` or `dbg!` when you want to see information from your code.
-
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 24
-end: 31
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let alice_account = Account(alice_account_id.clone());
-
-println!("alice_account: {:#?}", alice_account);
-// alice_account: Account(
-//     AccountId(
-//       "alice.test.sandbox",
-//   ),
-// )
+```rust
+for log in outcome.logs() {
+    println!("{log}");
+}
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L24-L31)
-
-</div>
-
-{/* /github-code */}
-
-In Rust, the output from your code is captured by default and not displayed in the terminal. In order to see the output, you have to use the `--nocapture` flag
-
-  eg. `cargo test -- --nocapture`
-
-  If you want to access the contracts logs, you can find them in the `tx_outcome.logs()` Vec.
-
-  ```rust
-  let tx_outcome = contract
-          .call_function("set_greeting", json!({"greeting": "Hello World!"}))
-          .transaction()
-          .gas(Gas::from_tgas(100))
-          .with_signer(contract.account_id().clone(), signer.clone())
-          .send_to(&sandbox_network)
-          .await?;
-      assert!(tx_outcome.is_success());
-
-      dbg!(tx_outcome.logs());
-      // [tests/test_basics.rs:29:5] tx_outcome.logs() = [
-      //     "Saving greeting: Hello World!",
-      // ]
-  ```
-
 
 ---
 
 ## Account Balance
 
+Query the account at the latest finalized block. The `amount` field holds the balance and `locked` holds locked NEAR.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 168
-end: 199
-fname: basics.rs
-language: rust
-*/}
+```rust
+use near_kit::rpc::Finality;
 
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-let alice_account_id: AccountId = "alice.test.sandbox".parse().unwrap();
-sandbox
-    .create_account(alice_account_id.clone())
-    .initial_balance(NearToken::from_near(1))
-    .send()
+let balance = near
+    .rpc()
+    .view_account(alice.account_id(), Finality::Final)
     .await?;
-let alice_account = Account(alice_account_id.clone());
-
-let account_near_balance = alice_account
-    .tokens()
-    .near_balance()
-    .fetch_from(&sandbox_network)
-    .await
-    .expect("Account has to have some balance");
-
-println!("account_near_balance: {:#?}", account_near_balance);
-// account_near_balance: UserBalance {
-//     total: NearToken {
-//         inner: 1000000000000000000000000,
-//     },
-//     storage_locked: NearToken {
-//         inner: 1820000000000000000000,
-//     },
-//     storage_usage: 182,
-//     locked: NearToken {
-//         inner: 0,
-//     },
-// }
+println!("Account balance: {}", balance.amount);
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L168-L199)
-
-</div>
-
-{/* /github-code */}
-
 
 ---
 
@@ -462,470 +222,129 @@ println!("account_near_balance: {:#?}", account_near_balance);
 
 ### Call
 
+Use the signing client for a call that changes contract state. `.await?` handles submission errors, while `.checked()?` also reports a failed execution and keeps the successful outcome for inspecting logs.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 208
-end: 257
-fname: basics.rs
-language: rust
-*/}
+```rust
+use near_kit::Gas;
+use near_kit::transaction::FunctionCall;
+use serde_json::json;
 
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-let contract_wasm_path = cargo_near_build::build_with_cli(
-    cargo_near_build::BuildOpts::builder()
-        .manifest_path("./tests/contracts/ft/Cargo.toml")
-        .build(),
-)?;
-let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-let contract_account_id: AccountId = "contract.sandbox".parse().unwrap();
-sandbox
-    .create_account(contract_account_id.clone())
-    .initial_balance(NearToken::from_near(10))
-    .send()
-    .await?;
-let contract = Account(contract_account_id).as_contract();
-
-// Initialize signer for the contract deployment
-let signer = near_api::Signer::from_secret_key(
-    near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-        .parse()
-        .unwrap(),
-)?;
-
-// Deploy the contract
-near_api::Contract::deploy(contract.account_id().clone())
-    .use_code(contract_wasm)
-    .without_init_call()
-    .with_signer(signer.clone())
-    .send_to(&sandbox_network)
+let outcome = alice
+    .transaction(&contract_id)
+    .add_action(
+        FunctionCall::new("set_status")
+            .args(json!({ "message": "Working on sandbox tests" }))
+            .gas(Gas::from_tgas(10)),
+    )
     .await?
-    .assert_success();
-
-let initialize_result = contract
-    .call_function("new_default_meta", json!({"owner_id": contract.account_id().clone(), "name": "token", "symbol": "tt", "total_supply": "1000000000000000000000000" }))
-    .transaction()
-    .gas(Gas::from_tgas(100))
-    .with_signer(contract.account_id().clone(), signer.clone())
-    .send_to(&sandbox_network)
-    .await?;
-
-println!("initialize_result: {:#?}", initialize_result);
-// initialize_result: ExecutionFinalResult {
-//   total_gas_burnt: NearGas {
-//       inner: 2422860822219,
-//   },
-//   transaction: SignedTransaction {
-//   ...
+    .checked()?;
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L208-L257)
-
-</div>
-
-{/* /github-code */}
-
 
 ### View
 
+Use the unsigned client to call a read-only method. The result type tells near-kit how to decode the JSON response.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 266
-end: 323
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-let contract_wasm_path = cargo_near_build::build_with_cli(
-    cargo_near_build::BuildOpts::builder()
-        .manifest_path("./tests/contracts/ft/Cargo.toml")
-        .build(),
-)?;
-let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-let contract_account_id: AccountId = "contract.sandbox".parse().unwrap();
-sandbox
-    .create_account(contract_account_id.clone())
-    .initial_balance(NearToken::from_near(10))
-    .send()
+```rust
+let status: Option<String> = near
+    .view(&contract_id, "get_status")
+    .args(json!({ "account_id": alice.account_id() }))
     .await?;
-let contract = Account(contract_account_id).as_contract();
 
-// Initialize signer for the contract deployment
-let signer = near_api::Signer::from_secret_key(
-    near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-        .parse()
-        .unwrap(),
-)?;
-
-// Deploy the contract
-near_api::Contract::deploy(contract.account_id().clone())
-    .use_code(contract_wasm)
-    .without_init_call()
-    .with_signer(signer.clone())
-    .send_to(&sandbox_network)
-    .await?
-    .assert_success();
-
-contract
-  .call_function("new_default_meta", json!({"owner_id": contract.account_id().clone(), "name": "token", "symbol": "tt", "total_supply": "1000000000000000000000000" }))
-  .transaction()
-  .gas(Gas::from_tgas(100))
-  .with_signer(contract.account_id().clone(), signer.clone())
-  .send_to(&sandbox_network)
-  .await?
-  .assert_success();
-
-let account_balance: NearToken = contract
-    .call_function(
-        "ft_balance_of",
-        json!({"account_id": contract.account_id().clone()}),
-    )
-    .read_only()
-    .fetch_from(&sandbox_network)
-    .await?
-    .data;
-
-println!("account_balance: {:#?}", account_balance);
-// account_balance: NearToken {
-//     inner: 1000000000000000000000000,
-// }
+assert_eq!(status.as_deref(), Some("Working on sandbox tests"));
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L266-L323)
-
-</div>
-
-{/* /github-code */}
-
 
 ---
 
 ## Patch State on the Fly
 
-In Sandbox-mode, you can add or modify any contract state, contract code, account or access key with `patchState`.
+In sandbox mode, you can add or modify contract state, contract code, accounts, or access keys with `patchState`.
 
-You can alter contract code, accounts, and access keys using normal transactions via the `DeployContract`, `CreateAccount`, and `AddKey` [actions](https://nomicon.io/RuntimeSpec/Actions#addkeyaction). But this limits you to altering your own account or sub-account. `patchState` allows you to perform these operations on any account.
+Normal transactions can alter contract code, accounts, and access keys through the `DeployContract`, `CreateAccount`, and `AddKey` [actions](https://nomicon.io/RuntimeSpec/Actions#addkeyaction). `patchState` lets you make these changes on any account in the sandbox, including accounts you do not control.
 
+Storage keys and values are base64-encoded bytes. For contract state, serialize the value in the format your contract expects before encoding it.
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 332
-end: 384
-fname: basics.rs
-language: rust
-*/}
+After patching, read the latest local state to verify the value was written.
 
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
+```rust
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 
-let contract_wasm_path = cargo_near_build::build_with_cli(Default::default())?;
-let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-let contract_account_id: AccountId = "contract.sandbox".parse().unwrap();
-sandbox
-    .create_account(contract_account_id.clone())
-    .initial_balance(NearToken::from_near(10))
+let key = b"test-key";
+let value = b"test-value";
+node.patch_state(contract_id.clone())
+    .storage(BASE64_STANDARD.encode(key), BASE64_STANDARD.encode(value))
     .send()
     .await?;
-let contract = Account(contract_account_id).as_contract();
 
-// Initialize signer for the contract deployment
-let signer = near_api::Signer::from_secret_key(
-    near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-        .parse()
-        .unwrap(),
-)?;
-
-// Deploy the contract
-near_api::Contract::deploy(contract.account_id().clone())
-    .use_code(contract_wasm)
-    .without_init_call()
-    .with_signer(signer.clone())
-    .send_to(&sandbox_network)
-    .await?
-    .assert_success();
-
-let new_greeting = "Howdy";
-
-let state_key = general_purpose::STANDARD.encode("STATE");
-let state_value =
-    general_purpose::STANDARD.encode(borsh::to_vec(new_greeting.as_bytes()).unwrap());
-
-let patch_state_result = sandbox
-    .patch_state(contract.account_id().clone())
-    .storage(state_key, state_value)
-    .send()
+let state = near
+    .rpc()
+    .view_state(&contract_id, key, None, Some(1), Finality::Optimistic)
     .await?;
-println!("patch_state_result: {:#?}", patch_state_result);
-
-let current_greeting: String = contract
-    .call_function("get_greeting", json!({}))
-    .read_only()
-    .fetch_from(&sandbox_network)
-    .await?
-    .data;
-
-println!("current_greeting: {:#?}", current_greeting);
-// current_greeting: "Howdy"
+assert!(state.values.iter().any(|entry| entry.key == key && entry.value == value));
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L332-L384)
-
-</div>
-
-{/* /github-code */}
-
 
 <Note>
 As an alternative to `patchState`, you can stop the node, dump state at genesis, edit the genesis, and restart the node.
-This approach is more complex to do and also cannot be performed without restarting the node.
 </Note>
 
 ---
 
 ## Time Traveling
 
-`sandbox` offers support for forwarding the state of the blockchain to the future. This means contracts which require time sensitive data do not need to sit and wait the same amount of time for blocks on the sandbox to be produced. We can simply just call `sandbox.fast_forward` to get us further in time:
+Call `fast_forward` on the sandbox node to test time-sensitive behavior without waiting for blocks to be produced normally.
 
+```rust
+let height = near.rpc().block(Finality::Final).await?.header.height;
+node.fast_forward(100).await?;
+let new_height = near.rpc().block(Finality::Final).await?.header.height;
 
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 393
-end: 444
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-let contract_wasm_path = cargo_near_build::build_with_cli(
-    cargo_near_build::BuildOpts::builder()
-        .manifest_path("./tests/contracts/simple-contract/Cargo.toml")
-        .build(),
-)?;
-let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-let contract_account_id: AccountId = "contract.sandbox".parse().unwrap();
-sandbox
-    .create_account(contract_account_id.clone())
-    .initial_balance(NearToken::from_near(10))
-    .send()
-    .await?;
-let contract = Account(contract_account_id).as_contract();
-
-// Initialize signer for the contract deployment
-let signer = near_api::Signer::from_secret_key(
-    near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-        .parse()
-        .unwrap(),
-)?;
-
-// Deploy the contract
-near_api::Contract::deploy(contract.account_id().clone())
-    .use_code(contract_wasm)
-    .without_init_call()
-    .with_signer(signer.clone())
-    .send_to(&sandbox_network)
-    .await?
-    .assert_success();
-
-let height = near_api::Chain::block_number()
-    .fetch_from(&sandbox_network)
-    .await
-    .unwrap();
-
-println!("BlockInfo pre-fast_forward {:#?}", height);
-
-// Call into fast_forward. This will take a bit of time to invoke, but is
-// faster than manually waiting for the same amounts of blocks to be produced
-sandbox.fast_forward(1000).await.unwrap();
-
-let new_height = near_api::Chain::block_number()
-    .fetch_from(&sandbox_network)
-    .await
-    .unwrap();
-
-println!("BlockInfo post-fast_forward {:#?}", new_height);
+assert!(new_height > height);
 ```
 
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L393-L444)
-
-</div>
-
-{/* /github-code */}
-
 _[See the full Sandbox timeout test](https://github.com/near-examples/yield-resume/blob/main/contract/tests/yield_resume.rs)._
-
 
 ---
 
 ## Using Testnet
 
-For checks against deployed [testnet contracts](/protocol/network/networks), use `near-api` with `NetworkConfig::testnet()` and funded testnet accounts. Sandbox runs a separate local node; its account creation, state patching, and fast-forward controls apply to that local node. Testnet checks can help you:
+Use `Near::testnet()` for checks against [testnet contracts](/protocol/network/networks). View calls need no credentials. To send a transaction, give the client a signer for an existing, funded testnet account. The sandbox account creation, state patching, and fast-forward controls only apply to the local node. Testnet checks can help you:
 
 * Check your contract against a public network
 * Exercise interactions with existing testnet contracts
 * Compare results with your local Sandbox tests
 
-
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 458
-end: 499
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let testnet_network = near_api::NetworkConfig::testnet();
-
-let account_id: AccountId = "test-ac-1719933221123-3.testnet".parse().unwrap();
-let secret_key: near_api::SecretKey = "ed25519:5QEPBcxrYJroypA4zFCofGR2VxXwyHuc6it7hzX3Er6uYfSJyR4ppq7cZ9MBUqErJG6xzHvqtB5TCTo5b2X1Uoze".parse().unwrap();
-
-let signer = near_api::Signer::from_secret_key(secret_key)?;
-
-let hello_near_contract = Account("hello.near-examples.testnet".parse().unwrap()).as_contract();
-
-let current_greeting_on_testnet: String = hello_near_contract
-    .call_function("get_greeting", json!({}))
-    .read_only()
-    .fetch_from(&testnet_network)
-    .await?
-    .data;
-
-println!(
-    "current_greeting_on_testnet: {:#?}",
-    current_greeting_on_testnet
-);
-// current_greeting_on_testnet: "defi is cool"
-
-let new_greeting = format!("{current_greeting_on_testnet} updated");
-let _ = hello_near_contract
-    .call_function("set_greeting", json!({"greeting": new_greeting}))
-    .transaction()
-    .max_gas()
-    .with_signer(account_id, signer.clone())
-    .send_to(&testnet_network)
-    .await?
-    .assert_success();
-let updated_greeting_on_testnet: String = hello_near_contract
-    .call_function("get_greeting", json!({}))
-    .read_only()
-    .fetch_from(&testnet_network)
-    .await?
-    .data;
-
-println!(
-    "updated_greeting_on_testnet: {:#?}",
-    updated_greeting_on_testnet
-);
+```rust
+let testnet = near_kit::Near::testnet().build();
+let hello_id = near_kit::account!("hello.near-examples.testnet");
+let greeting: String = testnet.view(&hello_id, "get_greeting").await?;
 ```
 
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L458-L499)
-
-</div>
-
-{/* /github-code */}
-
-<Tip>
-If you can create a new account on each iteration as well.
-</Tip>
-
+To test a state-changing call, use the same transaction pattern with `testnet.with_signer(signer)` and a key for your funded testnet account. Use a contract account you control.
 
 ---
 
 ## Spooning Contracts
 
-[Spooning a blockchain](https://coinmarketcap.com/alexandria/glossary/spoon-blockchain) is copying the data from one network into a different network. NEAR Sandbox makes it easy to copy data from Mainnet or Testnet contracts into your local Sandbox environment:
+[Spooning a blockchain](https://coinmarketcap.com/alexandria/glossary/spoon-blockchain) is copying data from one network into a different network. Use `import_account` to copy the current account and its contract from a source node into a sandbox. Use `with_storage()` to copy its contract state when the RPC endpoint can return it. For larger contracts, import the code and initialize the contract inside your test.
 
+To verify the copied state, use the sandbox from the [View example](#view) as a controlled source. Its Status Message contract already stores Alice's message. Keep that source contract unchanged while importing it into a fresh sandbox, then compare the copied message with `status` from the source.
 
-Specify the contract name from `testnet` you want to be pulling, and a specific block ID referencing back to a specific time. (Just in case the contract you're referencing has been changed or updated)
-
-Create a function called `pull_contract` which will pull the contract's `.wasm` file from the chain and deploy it onto your local sandbox. You'll have to re-initialize it with all the data to run tests. This is because the contract's data is too big for the RPC service to pull down. (limits are set to 50Mb)
-
-{/* github-code
-url: https://github.com/near-examples/near-workspaces-examples/blob/main/contract-rs/tests/basics.rs
-commit: e5404e2d8c275aa04270130b9356266bae1b5d9e
-start: 507
-end: 537
-fname: basics.rs
-language: rust
-*/}
-
-```rust title="basics.rs" lines
-let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-let sandbox_network =
-    near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-let testnet_network = near_api::NetworkConfig::testnet();
-
-let hello_near_contract = Account("hello.near-examples.testnet".parse().unwrap()).as_contract();
-
-sandbox
-    .patch_state(hello_near_contract.account_id().clone())
-    .fetch_from(RPCEndpoint::testnet().url, FetchData::ALL)
-    .await
-    .unwrap()
-    .initial_balance(NearToken::from_near(666))
+```rust
+let destination = Sandbox::start_sandbox().await?;
+destination
+    .import_account(&node.rpc_addr, contract_id.clone())
+    .initial_balance(NearToken::from_near(10))
+    .with_storage()
     .send()
-    .await
-    .unwrap();
+    .await?;
 
-let greeting_from_testnet: String = hello_near_contract
-    .call_function("get_greeting", json!({}))
-    .read_only()
-    .fetch_from(&testnet_network)
-    .await?
-    .data;
-let greeting: String = hello_near_contract
-    .call_function("get_greeting", json!({}))
-    .read_only()
-    .fetch_from(&sandbox_network)
-    .await?
-    .data;
-
-assert_eq!(greeting_from_testnet, greeting);
+let destination_client = Near::custom(&destination.rpc_addr, "destination").build();
+let imported_status: Option<String> = destination_client
+    .view(&contract_id, "get_status")
+    .args(json!({ "account_id": alice.account_id() }))
+    .at(Finality::Optimistic)
+    .await?;
+assert_eq!(imported_status, status);
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/near-workspaces-examples/blob/e5404e2d8c275aa04270130b9356266bae1b5d9e/contract-rs/tests/basics.rs#L507-L537)
-
-</div>
-
-{/* /github-code */}
-
 
 ---
 
@@ -933,262 +352,85 @@ assert_eq!(greeting_from_testnet, greeting);
 
 ### Snippet I: Testing Hello NEAR
 
-Lets take a look at the test of our [Quickstart Project](../quickstart) [👋 Hello NEAR](https://github.com/near-examples/hello-near-examples), where we deploy the contract on an account and test it correctly retrieves and sets the greeting.
+The [Quickstart Project](/smart-contracts/quickstart) uses the [Hello NEAR contract](https://github.com/near-examples/hello-near-examples). After deploying that contract, use a signing client such as `alice` to set the greeting and an unsigned client to read it back.
 
-{/* github-code
-url: https://github.com/near-examples/hello-near-examples/blob/main/contract-rs/tests/test_basics.rs
-commit: be63c9f326b47d881dddaea87564fe578bcd844e
-start: 1
-end: 69
-fname: test_basics.rs
-*/}
+```rust
+alice
+    .transaction(&contract_id)
+    .add_action(FunctionCall::new("set_greeting").args(json!({
+        "greeting": "Hello World!",
+    })))
+    .await?
+    .result()?;
 
-```rust title="test_basics.rs" lines
-use near_api::{AccountId, NearToken};
-use near_sdk::serde_json::json;
-
-#[tokio::test]
-async fn test_contract_is_operational() -> testresult::TestResult<()> {
-    // Build the contract wasm file
-    let contract_wasm_path = cargo_near_build::build_with_cli(Default::default())?;
-    let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-    // Initialize the sandbox
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-    let sandbox_network =
-        near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-    // Create accounts
-    let user_account = create_subaccount(&sandbox, "user.sandbox").await?;
-    let contract = create_subaccount(&sandbox, "contract.sandbox")
-        .await?
-        .as_contract();
-
-    // Initialize signer for the contract deployment
-    let signer = near_api::Signer::from_secret_key(
-        near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-            .parse()
-            .unwrap(),
-    )?;
-
-    // Deploy the contract with the init call
-    near_api::Contract::deploy(contract.account_id().clone())
-        .use_code(contract_wasm)
-        .without_init_call()
-        .with_signer(signer.clone())
-        .send_to(&sandbox_network)
-        .await?
-        .assert_success();
-
-    // Change the greeting
-    contract
-        .call_function("set_greeting", json!({"greeting": "Hello World!"}))
-        .transaction()
-        .with_signer(user_account.account_id().clone(), signer.clone())
-        .send_to(&sandbox_network)
-        .await?
-        .assert_success();
-
-    // Get the greeting and assert it is the same as the one set by the user
-    let user_message_outcome: String = contract
-        .call_function("get_greeting", ())
-        .read_only()
-        .fetch_from(&sandbox_network)
-        .await?
-        .data;
-    assert_eq!(user_message_outcome, "Hello World!");
-
-    Ok(())
-}
-
-async fn create_subaccount(
-    sandbox: &near_sandbox::Sandbox,
-    name: &str,
-) -> testresult::TestResult<near_api::Account> {
-    let account_id: AccountId = name.parse().unwrap();
-    sandbox
-        .create_account(account_id.clone())
-        .initial_balance(NearToken::from_near(10))
-        .send()
-        .await?;
-    Ok(near_api::Account(account_id))
-}
+let greeting: String = near.view(&contract_id, "get_greeting").await?;
+assert_eq!(greeting, "Hello World!");
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/hello-near-examples/blob/be63c9f326b47d881dddaea87564fe578bcd844e/contract-rs/tests/test_basics.rs#L1-L69)
-
-</div>
-
-{/* /github-code */}
 
 <hr class="subsection" />
 
 ### Snippet II: Testing Donations
 
-In most cases we will want to test complex methods involving multiple users and money transfers. A perfect example for this is our [Donation Example](https://github.com/near-examples/donation-examples), which enables users to `donate` money to a beneficiary. Lets see its sandbox tests
+The [Donation Example](https://github.com/near-examples/donation-examples) lets users donate money to a beneficiary. Create separate signing clients for Alice and Bob, a funded beneficiary account distinct from both donors and the contract, and a contract account that has its own key. Deploy the contract to its account. Its private `init` method must be called by the contract account, so use that account's signing client, `donation`, to set the beneficiary.
 
-{/* github-code
-url: https://github.com/near-examples/donation-examples/blob/main/contract-rs/tests/test_basics.rs
-commit: 25df0dc9fa53eee44317e0f211ebf5c30443b161
-start: 1
-end: 142
-fname: test_basics.rs
-*/}
+```rust
+use near_kit::json_types::{U128, U64};
 
-```rust title="test_basics.rs" lines
-use near_api::types::{AccountId, NearToken};
-use near_sdk::json_types::{U128, U64};
-use serde_json::json;
+let donation_id = donation.account_id();
+donation
+    .transaction(donation_id)
+    .add_action(FunctionCall::new("init").args(json!({
+        "beneficiary": beneficiary_id,
+    })))
+    .await?
+    .result()?;
 
-const ONE_NEAR: NearToken = NearToken::from_near(1);
-const STORAGE_COST: NearToken = NearToken::from_millinear(1);
+let initial_balance = near
+    .rpc()
+    .view_account(&beneficiary_id, Finality::Final)
+    .await?
+    .amount;
 
-#[tokio::test]
-async fn test_contract_is_operational() -> testresult::TestResult<()> {
-    // Initialize the sandbox
-    let sandbox = near_sandbox::Sandbox::start_sandbox().await?;
-    let sandbox_network =
-        near_api::NetworkConfig::from_rpc_url("sandbox", sandbox.rpc_addr.parse()?);
-
-    // Build the contract
-    let contract_wasm_path = cargo_near_build::build_with_cli(Default::default())?;
-    let contract_wasm = std::fs::read(contract_wasm_path)?;
-
-    // Create accounts
-    let alice = create_subaccount(&sandbox, "alice.sandbox").await?;
-    let bob = create_subaccount(&sandbox, "bob.sandbox").await?;
-    let beneficiary = create_subaccount(&sandbox, "beneficiary.sandbox").await?;
-    let contract = create_subaccount(&sandbox, "donation.sandbox")
+let one_near = NearToken::from_near(1);
+for (donor, amount) in [
+    (&alice, one_near),
+    (&bob, one_near),
+    (&alice, NearToken::from_near(3)),
+] {
+    donor
+        .transaction(donation_id)
+        .add_action(FunctionCall::new("donate").deposit(amount))
         .await?
-        .as_contract();
-
-    // Initialize signer for the contract deployment
-    let signer = near_api::Signer::from_secret_key(
-        near_sandbox::config::DEFAULT_GENESIS_ACCOUNT_PRIVATE_KEY
-            .parse()
-            .unwrap(),
-    )?;
-
-    // Deploy the contract and initialize it with the beneficiary
-    near_api::Contract::deploy(contract.account_id().clone())
-        .use_code(contract_wasm)
-        .with_init_call(
-            "init",
-            json!({ "beneficiary": beneficiary.account_id() }),
-        )?
-        .with_signer(signer.clone())
-        .send_to(&sandbox_network)
-        .await?
-        .assert_success();
-
-    let initial_balance = near_api::Account(beneficiary.account_id().clone())
-        .view()
-        .fetch_from(&sandbox_network)
-        .await?
-        .data
-        .amount;
-
-    // Alice and Bob donate
-    for (donor, amount) in [
-        (&alice, ONE_NEAR),
-        (&bob, ONE_NEAR),
-        (&alice, ONE_NEAR.saturating_mul(3)),
-    ] {
-        contract
-            .call_function("donate", json!({}))
-            .transaction()
-            .deposit(amount)
-            .with_signer(donor.account_id().clone(), signer.clone())
-            .send_to(&sandbox_network)
-            .await?
-            .assert_success();
-    }
-
-    // There are two donors
-    let number_of_donors: U64 = contract
-        .call_function("number_of_donors", json!({}))
-        .read_only()
-        .fetch_from(&sandbox_network)
-        .await?
-        .data;
-    assert_eq!(number_of_donors, U64::from(2));
-
-    #[derive(near_sdk::serde::Serialize, near_sdk::serde::Deserialize, Debug, PartialEq)]
-    #[serde(crate = "near_sdk::serde")]
-    struct Donation {
-        account_id: String,
-        total_amount: U128,
-    }
-
-    // Alice's donations are accumulated
-    let donation: Donation = contract
-        .call_function("get_donation_for_account", json!({"account_id": alice.account_id()}))
-        .read_only()
-        .fetch_from(&sandbox_network)
-        .await?
-        .data;
-    assert_eq!(
-        u128::from(donation.total_amount),
-        NearToken::from_near(4).as_yoctonear()
-    );
-
-    // All donations are recorded
-    let donations: Vec<Donation> = contract
-        .call_function("get_donations", json!({}))
-        .read_only()
-        .fetch_from(&sandbox_network)
-        .await?
-        .data;
-    assert_eq!(
-        donations,
-        vec![
-            Donation {
-                account_id: alice.account_id().to_string(),
-                total_amount: U128::from(NearToken::from_near(4).as_yoctonear()),
-            },
-            Donation {
-                account_id: bob.account_id().to_string(),
-                total_amount: U128::from(NearToken::from_near(1).as_yoctonear()),
-            },
-        ]
-    );
-
-    // The beneficiary received the donations, minus the storage costs
-    let donation_amount = NearToken::from_near(5).saturating_sub(STORAGE_COST.saturating_mul(2));
-    let final_balance = near_api::Account(beneficiary.account_id().clone())
-        .view()
-        .fetch_from(&sandbox_network)
-        .await?
-        .data
-        .amount;
-    assert_eq!(final_balance, initial_balance.saturating_add(donation_amount));
-
-    Ok(())
+        .result()?;
 }
 
-async fn create_subaccount(
-    sandbox: &near_sandbox::Sandbox,
-    name: &str,
-) -> testresult::TestResult<near_api::Account> {
-    let account_id: AccountId = name.parse().unwrap();
-    sandbox
-        .create_account(account_id.clone())
-        .initial_balance(NearToken::from_near(10))
-        .send()
+let donor_count: U64 = near.view(donation_id, "number_of_donors").await?;
+assert_eq!(donor_count, U64(2));
+
+for (donor, total_near) in [(&alice, 4), (&bob, 1)] {
+    let donor_id = donor.account_id();
+    let record: serde_json::Value = near
+        .view(donation_id, "get_donation_for_account")
+        .args(json!({ "account_id": donor_id }))
         .await?;
-    Ok(near_api::Account(account_id))
+    assert_eq!(
+        record,
+        json!({
+            "account_id": donor_id,
+            "total_amount": U128(NearToken::from_near(total_near).as_yoctonear()),
+        }),
+    );
 }
+
+let final_balance = near
+    .rpc()
+    .view_account(&beneficiary_id, Finality::Final)
+    .await?
+    .amount;
+// The contract deducts 1 mNEAR for each donor's first donation.
+let payout = NearToken::from_near(5).saturating_sub(NearToken::from_millinear(2));
+assert_eq!(final_balance, initial_balance.saturating_add(payout));
 ```
-
-<div className="github-source-link">
-
-[See code on GitHub](https://github.com/near-examples/donation-examples/blob/25df0dc9fa53eee44317e0f211ebf5c30443b161/contract-rs/tests/test_basics.rs#L1-L142)
-
-</div>
-
-{/* /github-code */}
 
 ---
 
@@ -1196,4 +438,6 @@ async fn create_subaccount(
 
 ### Advanced Examples
 
+- [Full Rust sandbox example: Adder](https://github.com/near/near-sdk-rs/tree/master/examples/adder). The [integration test](https://github.com/near/near-sdk-rs/blob/master/examples/adder/tests/integration.rs) builds and deploys the contract with near-sandbox and near-kit, then checks a callback result. Run `cargo test --test integration` from the example directory.
 - [Rust](https://github.com/near/near-sandbox-rs/tree/main/examples)
+- [Migration guide from near-workspaces to near-kit and near-sandbox](https://github.com/near/near-workspaces-rs#migrating-to-near-kit-and-near-sandbox)
